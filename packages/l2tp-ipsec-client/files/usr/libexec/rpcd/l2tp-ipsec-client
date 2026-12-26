@@ -62,7 +62,14 @@ call)
 		json_get_var phase phase
 		active=0; ipsec=0; ppp=0
 		running && active=1
-		[ "$active" = 1 ] && lp_has_ipsec && ipsec=1
+		if [ "$active" = 1 ]; then
+			lp_has_ipsec
+			case "$?" in
+				0) ipsec=1 ;;
+				# 查询没有结果时 worker 会保持连接，这里跟它一致，不误报断线
+				2) if [ "$phase" = connected ]; then ipsec=1; fi ;;
+			esac
+		fi
 		[ -f "$LP_DIR/ppp.up" ] && [ -d /sys/class/net/l2tp-vpn ] && ppp=1
 		if [ "$phase" = connected ] && { [ "$ipsec" = 0 ] || [ "$ppp" = 0 ]; }; then
 			phase=error

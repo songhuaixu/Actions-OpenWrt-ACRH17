@@ -11,6 +11,7 @@ import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 COMMON = ROOT / 'packages/l2tp-ipsec-client/files/usr/lib/l2tp-ipsec-client/common.sh'
+RPCD = ROOT / 'packages/l2tp-ipsec-client/files/usr/libexec/rpcd/l2tp-ipsec-client'
 
 
 def alive(pid):
@@ -150,6 +151,46 @@ class BackendTests(unittest.TestCase):
                 swanctl.write_text(f'#!/bin/sh\nexit {code}\n')
                 result = self.run_shell(f'PATH={shlex.quote(str(bindir))}:$PATH\nlp_has_ipsec; echo "rc=$?"', target)
                 self.assertIn(f'rc={expected}', result.stdout)
+
+    def rpc_status(self, target, phase, swanctl):
+        """跑真实的状态接口，只替换系统路径和 JSON 库，返回最后写入的各字段。"""
+        bindir, net = target / 'bin', target / 'net'
+        bindir.mkdir(exist_ok=True)
+        net.mkdir(exist_ok=True)
+        for name, source in (('swanctl', swanctl), ('ip', ':')):
+            path = bindir / name
+            path.write_text(f'#!/bin/sh\n{source}\n')
+            path.chmod(0o755)
+        (target / 'worker.pid').write_text(f'{os.getpid()}\n')
+        (target / 'ppp.up').touch()
+        (target / 'status.json').write_text(phase)
+        jshn = target / 'jshn.sh'
+        jshn.write_text('json_load() { status_phase=$1; }\njson_get_var() { phase=$status_phase; }\njson_dump() { :; }\n'
+                        'json_add_string() { echo "$1=$2"; }\njson_add_boolean() { echo "$1=$2"; }\n')
+        script = RPCD.read_text()
+        for old, new in (('/usr/lib/l2tp-ipsec-client/common.sh', COMMON), ('/usr/share/libubox/jshn.sh', jshn),
+                         ('/sys/class/net/l2tp-vpn', net), ('\tlp_load\n', '\tprobe_ip=; routing_mode=rules\n')):
+            self.assertIn(old, script)
+            script = script.replace(old, str(new))
+        result = subprocess.run(['sh', '-c', script, 'rpcd', 'call', 'status'], capture_output=True, text=True,
+                                env={**os.environ, 'LP_DIR': str(target), 'PATH': f'{bindir}:{os.environ["PATH"]}'})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return dict(line.split('=', 1) for line in result.stdout.splitlines())
+
+    def test_status_follows_worker_when_ipsec_query_fails(self):
+        with tempfile.TemporaryDirectory() as temp:
+            target = pathlib.Path(temp)
+            # 查不出来：worker 仍保持连接，页面也不能报断线，否则用户会手动重连
+            unknown = self.rpc_status(target, 'connected', 'exit 12')
+            self.assertEqual(unknown['ipsec'], '1')
+            self.assertNotIn('phase', unknown)
+            # 查询成功但没有 SA：照旧报断线
+            gone = self.rpc_status(target, 'connected', 'exit 0')
+            self.assertEqual((gone['ipsec'], gone['phase']), ('0', 'error'))
+            # 还没连上时查不出来，不能显示成已建立
+            self.assertEqual(self.rpc_status(target, 'ipsec', 'exit 12')['ipsec'], '0')
+            up = 'echo "l2tpipsec: #1, ESTABLISHED"; echo "l2tpipsec: #1, reqid 1, INSTALLED"'
+            self.assertEqual(self.rpc_status(target, 'ppp', up)['ipsec'], '1')
 
     def test_syntax_and_json(self):
         import json

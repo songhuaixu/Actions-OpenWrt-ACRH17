@@ -132,7 +132,8 @@ class BackendTests(unittest.TestCase):
             started = time.monotonic()
             result = self.run_shell(f'PATH={shlex.quote(str(bindir))}:$PATH\n'
                                     'lp_has_ipsec; echo "rc=$? command_pid=$command_pid"', target)
-            self.assertIn('rc=1 command_pid=\n', result.stdout)
+            # 2 表示查不出来，和「查到没有 SA」的 1 区分开
+            self.assertIn('rc=2 command_pid=\n', result.stdout)
             self.assertLess(time.monotonic() - started, 9)
             pid = int((target / 'pid').read_text())
             deadline = time.monotonic() + 3
@@ -144,6 +145,11 @@ class BackendTests(unittest.TestCase):
             swanctl.write_text('#!/bin/sh\necho "l2tpipsec: #1, ESTABLISHED"\necho "l2tpipsec: #2, reqid 1, INSTALLED"\n')
             ok = self.run_shell(f'PATH={shlex.quote(str(bindir))}:$PATH\nlp_has_ipsec; echo "rc=$?"', target)
             self.assertIn('rc=0', ok.stdout)
+            # 查询成功但没有 SA 才是断线；swanctl 自己报错（例如内存不足）仍是无法判断
+            for code, expected in ((0, 1), (12, 2)):
+                swanctl.write_text(f'#!/bin/sh\nexit {code}\n')
+                result = self.run_shell(f'PATH={shlex.quote(str(bindir))}:$PATH\nlp_has_ipsec; echo "rc=$?"', target)
+                self.assertIn(f'rc={expected}', result.stdout)
 
     def test_syntax_and_json(self):
         import json

@@ -260,14 +260,32 @@ EOF
 	fi
 }
 
+# 返回 0 表示 IPsec 正常，1 表示查询成功但确认没有，2 表示查询超时或失败、无法判断。
 lp_has_ipsec() {
-	local output="$LP_DIR/sas.$$" result=1
+	local output="$LP_DIR/sas.$$" result=2
 	if lp_capture 5 "$output" swanctl --list-sas --uri "$LP_URI"; then
+		result=1
 		grep -q "${LP_CONN}: #.*ESTABLISHED" "$output" &&
 		grep -q "${LP_CONN}: #.*INSTALLED" "$output" && result=0
 	fi
 	rm -f "$output"
 	return "$result"
+}
+
+# 确认 IPsec 已经没了才返回 0。路由器内存或 CPU 紧张时查询会超时或报错，这不代表断线：
+# 拆掉连接就要重新在手机上确认。对端真的失联时由 PPP 保活发现，charon 退出由 lp_alive 发现。
+lp_ipsec_lost() {
+	lp_has_ipsec
+	case "$?" in
+		0) ipsec_query_failed="" ;;
+		1) return 0 ;;
+		*)
+			# 连续失败只记一次，避免刷掉其他日志
+			[ -n "${ipsec_query_failed:-}" ] || lp_log 'IPsec 状态查询没有结果，路由器可能太忙，暂时保持连接。'
+			ipsec_query_failed=1
+		;;
+	esac
+	return 1
 }
 
 # charon 的真实失败原因只写在自己的日志里，界面上那句通用提示容易指错方向，

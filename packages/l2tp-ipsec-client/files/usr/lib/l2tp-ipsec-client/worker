@@ -91,7 +91,7 @@ attempt() {
 		lp_state conflict "检测到其他 IPsec/L2TP 进程：${conflicts}。请先停用对应服务（xl2tpd 用 /etc/init.d/xl2tpd stop，charon/starter 用 /etc/init.d/swanctl stop 或 /etc/init.d/ipsec stop），再重新连接。"
 		return 2
 	fi
-	local route_line gateway wan_dev deadline seen_ppp=0 repairs=0
+	local route_line gateway wan_dev deadline seen_ppp=0 repairs=0 ipsec_query_failed=""
 	route_line=$(ip -4 route get "$server_ip" 2>/dev/null | head -n 1)
 	wan_dev=$(printf '%s\n' "$route_line" | awk '{for(i=1;i<=NF;i++) if($i=="dev") print $(i+1)}')
 	gateway=$(printf '%s\n' "$route_line" | awk '{for(i=1;i<=NF;i++) if($i=="via") print $(i+1)}')
@@ -154,7 +154,7 @@ attempt() {
 	fi
 	deadline=$(($(date +%s) + LP_PPP_TIMEOUT))
 	while [ ! -f "$LP_DIR/ppp.up" ] && [ "$(date +%s)" -lt "$deadline" ]; do
-		lp_alive "$l2tp_pid" && lp_has_ipsec || break
+		lp_alive "$charon_pid" && lp_alive "$l2tp_pid" && ! lp_ipsec_lost || break
 		# pppd 起来过又退出，说明认证已经失败，不必等到超时
 		if lp_pppd_running; then seen_ppp=1; elif [ "$seen_ppp" = 1 ]; then break; fi
 		lp_sleep 1
@@ -171,7 +171,7 @@ attempt() {
 	lp_retry_reset
 	if [ "$routing_mode" = full ]; then lp_state connected 'VPN 已连接，全流量模式已生效（IPv4，IPv6 外网已阻止）。'
 	else lp_state connected 'VPN 已连接，网段与域名规则分流已生效。'; fi
-	while lp_alive "$charon_pid" && lp_alive "$l2tp_pid" && [ -f "$LP_DIR/ppp.up" ] && lp_has_ipsec; do
+	while lp_alive "$charon_pid" && lp_alive "$l2tp_pid" && [ -f "$LP_DIR/ppp.up" ] && ! lp_ipsec_lost; do
 		if [ -f "$LP_DIR/dns.pid" ]; then
 			read -r dns_pid < "$LP_DIR/dns.pid"
 			lp_alive "$dns_pid" || { lp_state error 'DNS 分流进程退出，正在停止连接。'; return 1; }
